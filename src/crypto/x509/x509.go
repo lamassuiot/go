@@ -29,6 +29,7 @@ import (
 	"crypto/elliptic"
 	"crypto/fips140"
 	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -70,8 +71,9 @@ type pkixPublicKey struct {
 // public key is a SubjectPublicKeyInfo structure (see RFC 5280, Section 4.1).
 //
 // It returns a *[rsa.PublicKey], *[dsa.PublicKey], *[ecdsa.PublicKey],
-// [ed25519.PublicKey] (not a pointer), *[mldsa.PublicKey], or *[ecdh.PublicKey]
-// (for X25519). More types might be supported in the future.
+// [ed25519.PublicKey] (not a pointer), *[mldsa.PublicKey],
+// *[mlkem.EncapsulationKey768], *[mlkem.EncapsulationKey1024], or
+// *[ecdh.PublicKey] (for X25519). More types might be supported in the future.
 //
 // This kind of key is commonly encoded in PEM blocks of type "PUBLIC KEY".
 func ParsePKIXPublicKey(derBytes []byte) (pub any, err error) {
@@ -127,6 +129,12 @@ func marshalPublicKey(pub any) (publicKeyBytes []byte, publicKeyAlgorithm pkix.A
 		}
 		publicKeyBytes = pub.Bytes()
 		publicKeyAlgorithm.Algorithm = oid
+	case *mlkem.EncapsulationKey768:
+		publicKeyBytes = pub.Bytes()
+		publicKeyAlgorithm.Algorithm = oidPublicKeyMLKEM768
+	case *mlkem.EncapsulationKey1024:
+		publicKeyBytes = pub.Bytes()
+		publicKeyAlgorithm.Algorithm = oidPublicKeyMLKEM1024
 	case *ecdh.PublicKey:
 		publicKeyBytes = pub.Bytes()
 		if pub.Curve() == ecdh.X25519() {
@@ -168,7 +176,8 @@ func marshalPublicKey(pub any) (publicKeyBytes []byte, publicKeyAlgorithm pkix.A
 //
 // The following key types are currently supported: *[rsa.PublicKey],
 // *[ecdsa.PublicKey], [ed25519.PublicKey] (not a pointer), *[mldsa.PublicKey],
-// and *[ecdh.PublicKey]. Unsupported key types result in an error.
+// *[mlkem.EncapsulationKey768], *[mlkem.EncapsulationKey1024], and
+// *[ecdh.PublicKey]. Unsupported key types result in an error.
 //
 // This kind of key is commonly encoded in PEM blocks of type "PUBLIC KEY".
 func MarshalPKIXPublicKey(pub any) ([]byte, error) {
@@ -334,6 +343,7 @@ const (
 	CompositeMLDSARSA
 	CompositeMLDSAECDSA
 	CompositeMLDSAEd25519
+	MLKEM
 )
 
 var publicKeyAlgoName = [...]string{
@@ -346,6 +356,7 @@ var publicKeyAlgoName = [...]string{
 	CompositeMLDSAECDSA:   "Composite-ML-DSA-ECDSA",
 	CompositeMLDSAEd25519: "Composite-ML-DSA-Ed25519",
 	SLHDSA:                "SLH-DSA",
+	MLKEM:                 "ML-KEM",
 }
 
 // isCompositePublicKeyAlgorithm reports whether a identifies any composite
@@ -434,7 +445,6 @@ var (
 	// but it's specified by ISO. Microsoft's makecert.exe has been known
 	// to produce certificates with this OID.
 	oidISOSignatureSHA1WithRSA = asn1.ObjectIdentifier{1, 3, 14, 3, 2, 29}
-
 )
 
 var signatureAlgorithmDetails = []struct {
@@ -601,7 +611,24 @@ var (
 	oidPublicKeyMLDSA44 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17}
 	oidPublicKeyMLDSA65 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
 	oidPublicKeyMLDSA87 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
+	// RFC 9935, Section 3
+	//
+	//	id-alg-ml-kem-512  OBJECT IDENTIFIER ::= { nistAlgorithm kems(4) 1 }
+	//	id-alg-ml-kem-768  OBJECT IDENTIFIER ::= { nistAlgorithm kems(4) 2 }
+	//	id-alg-ml-kem-1024 OBJECT IDENTIFIER ::= { nistAlgorithm kems(4) 3 }
+	oidPublicKeyMLKEM512  = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 1}
+	oidPublicKeyMLKEM768  = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 2}
+	oidPublicKeyMLKEM1024 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 3}
 )
+
+// checkMLKEMKeyUsage enforces RFC 9935, Section 5: if the keyUsage extension is
+// present, keyEncipherment MUST be the only key usage set.
+func checkMLKEMKeyUsage(ku KeyUsage) error {
+	if ku != 0 && ku != KeyUsageKeyEncipherment {
+		return errors.New("x509: ML-KEM keys only allow the keyEncipherment key usage")
+	}
+	return nil
+}
 
 // getPublicKeyAlgorithmFromOID returns the exposed PublicKeyAlgorithm
 // identifier for public key types supported in certificates and CSRs. Marshal
@@ -624,6 +651,9 @@ func getPublicKeyAlgorithmFromOID(oid asn1.ObjectIdentifier) PublicKeyAlgorithm 
 			return UnknownPublicKeyAlgorithm
 		}
 		return MLDSA
+	case oid.Equal(oidPublicKeyMLKEM768),
+		oid.Equal(oidPublicKeyMLKEM1024):
+		return MLKEM
 	default:
 		if alg := compositeAlgorithmByOID(oid); alg != nil {
 			return alg.pubKeyAlgo
@@ -1989,6 +2019,11 @@ func CreateCertificate(rand io.Reader, template, parent *Certificate, pub, priv 
 	if err != nil {
 		return nil, err
 	}
+	if getPublicKeyAlgorithmFromOID(publicKeyAlgorithm.Algorithm) == MLKEM {
+		if err := checkMLKEMKeyUsage(template.KeyUsage); err != nil {
+			return nil, err
+		}
+	}
 	if getPublicKeyAlgorithmFromOID(publicKeyAlgorithm.Algorithm) == UnknownPublicKeyAlgorithm {
 		return nil, fmt.Errorf("x509: unsupported public key type: %T", pub)
 	}
@@ -2236,8 +2271,8 @@ type tbsCertificateRequest struct {
 }
 
 type certificateRequest struct {
-	Raw    asn1.RawContent
-	TBSCSR tbsCertificateRequest
+	Raw                asn1.RawContent
+	TBSCSR             tbsCertificateRequest
 	SignatureAlgorithm struct {
 		Raw        asn1.RawContent
 		Algorithm  asn1.ObjectIdentifier

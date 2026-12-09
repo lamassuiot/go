@@ -11,6 +11,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rsa"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -374,6 +375,15 @@ func parsePublicKey(keyData *publicKeyInfo) (any, error) {
 			return nil, errors.New("x509: unsupported ML-DSA parameters")
 		}
 		return mldsa.NewPublicKey(params, data)
+	case oid.Equal(oidPublicKeyMLKEM768), oid.Equal(oidPublicKeyMLKEM1024):
+		// RFC 9935, Section 3: parameters MUST be absent.
+		if len(params.FullBytes) != 0 {
+			return nil, errors.New("x509: ML-KEM key encoded with illegal parameters")
+		}
+		if oid.Equal(oidPublicKeyMLKEM768) {
+			return mlkem.NewEncapsulationKey768(data)
+		}
+		return mlkem.NewEncapsulationKey1024(data)
 	case oid.Equal(oidPublicKeyX25519):
 		// RFC 8410, Section 3
 		// > For all of the OIDs, the parameters MUST be absent.
@@ -1163,6 +1173,11 @@ func parseCertificate(der []byte) (*Certificate, error) {
 				err = processExtensions(cert)
 				if err != nil {
 					return nil, err
+				}
+				if cert.PublicKeyAlgorithm == MLKEM {
+					if err := checkMLKEMKeyUsage(cert.KeyUsage); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

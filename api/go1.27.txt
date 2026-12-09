@@ -557,6 +557,8 @@ pkg crypto/x509, const PureSLHDSASHAKE256s = 30 #000000
 pkg crypto/x509, const PureSLHDSASHAKE256s SignatureAlgorithm #000000
 pkg crypto/x509, const SLHDSA = 6 #000000
 pkg crypto/x509, const SLHDSA PublicKeyAlgorithm #000000
+pkg crypto/x509, const MLKEM = 10 #000000
+pkg crypto/x509, const MLKEM PublicKeyAlgorithm #000000
 pkg crypto/x509, func CirclSchemeByPublicKeyAlgorithm(PublicKeyAlgorithm) sign.Scheme #000000
 pkg crypto/x509, func PublicKeyAlgorithmByCirclScheme(sign.Scheme) PublicKeyAlgorithm #000000
 pkg crypto/x509, func SignatureAlgorithmByCirclScheme(sign.Scheme) SignatureAlgorithm #000000
